@@ -2,27 +2,25 @@
 import tempfile
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain.embeddings import OpenAIEmbeddings
-from langchain.vectorstores import FAISS
-from langchain.chat_models import ChatOpenAI
-from langchain.chains import RetrievalQA
-from langchain.memory import ConversationBufferMemory
+from langchain_community.embeddings import HuggingFaceEmbeddings  # ✅ Free local embeddings
+from langchain_openai import ChatOpenAI
+from langchain_community.vectorstores import FAISS
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import RunnablePassthrough
+from langchain_core.output_parsers import StrOutputParser
 
 
 def load_and_split_pdf(uploaded_file):
     """
     Load a PDF from Streamlit UploadedFile and split it into chunks
     """
-    # Save uploaded file to a temporary file
     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
         tmp_file.write(uploaded_file.read())
         tmp_path = tmp_file.name
 
-    # Load PDF
     loader = PyPDFLoader(tmp_path)
     documents = loader.load()
 
-    # Split text into chunks
     text_splitter = RecursiveCharacterTextSplitter(
         chunk_size=1000,
         chunk_overlap=200
@@ -33,24 +31,41 @@ def load_and_split_pdf(uploaded_file):
 
 def create_vectorstore(documents):
     """
-    Convert documents to vectorstore for retrieval
+    Convert documents to vectorstore for retrieval using FREE local embeddings
     """
-    embeddings = OpenAIEmbeddings()
+    # Use free HuggingFace embeddings instead of OpenAI
+    embeddings = HuggingFaceEmbeddings(
+        model_name="sentence-transformers/all-MiniLM-L6-v2"
+    )
     vectorstore = FAISS.from_documents(documents, embeddings)
     return vectorstore
 
 
 def create_rag_chain(vectorstore):
     """
-    Create a RetrievalQA chain with conversation memory
+    Create a simple RAG chain
     """
-    memory = ConversationBufferMemory(memory_key="chat_history", return_messages=True)
-    qa_chain = RetrievalQA.from_chain_type(
-        llm=ChatOpenAI(temperature=0, model_name="gpt-3.5-turbo"),
-        retriever=vectorstore.as_retriever(),
-        return_source_documents=True
+    llm = ChatOpenAI(temperature=0, model_name="gpt-3.5-turbo")
+    retriever = vectorstore.as_retriever()
+    
+    prompt = ChatPromptTemplate.from_template("""
+Answer the question based on the following context:
+
+Context: {context}
+
+Question: {question}
+
+Answer:
+""")
+    
+    def format_docs(docs):
+        return "\n\n".join(doc.page_content for doc in docs)
+    
+    rag_chain = (
+        {"context": retriever | format_docs, "question": RunnablePassthrough()}
+        | prompt
+        | llm
+        | StrOutputParser()
     )
-    return qa_chain, memory
-
-
-
+    
+    return rag_chain, None
